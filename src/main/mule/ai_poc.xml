@@ -1,0 +1,363 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<mule xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+	xmlns:http="http://www.mulesoft.org/schema/mule/http"
+	xmlns="http://www.mulesoft.org/schema/mule/core"
+	xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="
+	http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+	http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+	http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+	<!-- =========================================================
+	     LOAD CONFIG PROPERTIES
+	========================================================== -->
+
+	<configuration-properties file="config.properties" />
+
+	<!-- =========================================================
+	     HTTP CONFIGS
+	========================================================== -->
+
+	<http:listener-config
+		name="HTTP_Listener_Config"
+		doc:name="HTTP Listener Config">
+
+		<http:listener-connection
+			host="0.0.0.0"
+			port="8081" />
+
+	</http:listener-config>
+
+	<http:request-config
+		name="GitHub_Request_Config"
+		doc:name="GitHub Request Config"
+		basePath="/repos">
+
+		<http:request-connection
+			protocol="HTTPS"
+			host="api.github.com"
+			port="443" />
+
+	</http:request-config>
+
+	<http:request-config
+    name="AI_Request_Config"
+    doc:name="AI Request Config">
+
+    <http:request-connection
+    protocol="HTTPS"
+    host="openrouter.ai"
+    port="443"
+    connectionIdleTimeout="30000"/>
+
+</http:request-config>
+
+	<!-- =========================================================
+	     MAIN FLOW
+	========================================================== -->
+
+	<flow
+		name="github-error-analyzer-flow"
+		doc:name="GitHub Error Analyzer Flow">
+
+		<!-- =========================================================
+		     HTTP LISTENER
+		========================================================== -->
+
+		<http:listener
+			doc:name=""
+			config-ref="HTTP_Listener_Config"
+			path="/api/analyze-error"
+			allowedMethods="POST">
+
+			<http:response statusCode="#[vars.httpStatus default 200]">
+
+				<http:headers>
+					<![CDATA[#[{
+						"Content-Type": "application/json"
+					}]]]>
+				</http:headers>
+
+			</http:response>
+
+			<http:error-response statusCode="#[vars.httpStatus default 500]">
+
+				<http:body>
+					<![CDATA[#[payload]]]>
+				</http:body>
+
+				<http:headers>
+					<![CDATA[#[{
+						"Content-Type": "application/json"
+					}]]]>
+				</http:headers>
+
+			</http:error-response>
+
+		</http:listener>
+
+		<!-- =========================================================
+		     VALIDATE INPUT
+		========================================================== -->
+
+		<ee:transform doc:name="input">
+
+			<ee:variables>
+
+				<ee:set-variable variableName="repoName">
+					<![CDATA[
+%dw 2.0
+output application/java
+---
+if(payload.repoName != null and payload.repoName != "")
+	payload.repoName
+else
+	error("repoName is required")
+]]>
+				</ee:set-variable>
+
+				<ee:set-variable variableName="errorType">
+					<![CDATA[
+%dw 2.0
+output application/java
+---
+if(payload.errorType != null and payload.errorType != "")
+	payload.errorType
+else
+	error("errorType is required")
+]]>
+				</ee:set-variable>
+
+				<ee:set-variable variableName="errorDescription">
+					<![CDATA[
+%dw 2.0
+output application/java
+---
+payload.errorDescription default ""
+]]>
+				</ee:set-variable>
+
+				<ee:set-variable variableName="httpStatus">
+					<![CDATA[
+%dw 2.0
+output application/java
+---
+200
+]]>
+				</ee:set-variable>
+
+			</ee:variables>
+
+		</ee:transform>
+
+		<!-- =========================================================
+		     GET FILE DIRECTLY FROM GITHUB
+		========================================================== -->
+
+		<http:request
+			doc:name=""
+			config-ref="GitHub_Request_Config"
+			path="/VasudevaSurf/ArReality/contents/src/screens/ARScreen.js">
+
+			<http:headers><![CDATA[#[{
+					"Authorization": "Bearer ",
+					"Accept": "application/vnd.github+json",
+					"X-GitHub-Api-Version": "2022-11-28"
+				}]]]>
+			</http:headers>
+
+		</http:request>
+
+		<!-- =========================================================
+		     DECODE FILE CONTENT
+		========================================================== -->
+
+		<ee:transform doc:name="decode">
+
+			<ee:variables>
+
+				<ee:set-variable variableName="fileContent">
+					<![CDATA[
+%dw 2.0
+output application/java
+import fromBase64 from dw::core::Binaries
+---
+fromBase64(
+	payload.content replace "\n" with ""
+) as String {encoding: "UTF-8"}
+]]>
+				</ee:set-variable>
+
+				<ee:set-variable variableName="fileName">
+					<![CDATA[
+%dw 2.0
+output application/java
+---
+payload.name
+]]>
+				</ee:set-variable>
+
+				<ee:set-variable variableName="fileUrl">
+					<![CDATA[
+%dw 2.0
+output application/java
+---
+payload.html_url
+]]>
+				</ee:set-variable>
+
+			</ee:variables>
+
+		</ee:transform>
+
+		<!-- =========================================================
+		     BUILD GEMINI REQUEST
+		========================================================== -->
+
+		<!-- =========================================
+     BUILD AI REQUEST
+========================================= -->
+
+<ee:transform doc:name="aiPrompt">
+
+    <ee:message>
+
+        <ee:set-payload><![CDATA[
+%dw 2.0
+output application/json
+---
+{
+  model: "openai/gpt-3.5-turbo",
+
+  messages: [
+
+    {
+      role: "system",
+
+      content:
+        "You are an expert React Native debugger. " ++
+        "Return ONLY valid JSON. " ++
+        "Do not return markdown. " ++
+        "Do not return explanations outside JSON."
+    },
+
+    {
+      role: "user",
+
+      content:
+        "Analyze this React Native code.\n\n" ++
+
+        "ERROR TYPE:\n" ++ vars.errorType ++ "\n\n" ++
+
+        "ERROR DESCRIPTION:\n" ++ vars.errorDescription ++ "\n\n" ++
+
+        "CODE:\n" ++ vars.fileContent ++ "\n\n" ++
+
+        "Return ONLY this JSON format:\n\n" ++
+
+        "{\n" ++
+        "\"exactLine\": \"\",\n" ++
+        "\"codeSnippet\": \"\",\n" ++
+        "\"rootCause\": \"\",\n" ++
+        "\"suggestedFix\": \"\",\n" ++
+        "\"correctedCode\": \"\"\n" ++
+        "}"
+    }
+  ],
+
+  max_tokens: 500
+}
+]]></ee:set-payload>
+
+    </ee:message>
+
+</ee:transform>
+
+		<!-- =========================================================
+		     CALL GEMINI API
+		========================================================== -->
+		
+		<http:request doc:name="" method="POST" url="https://openrouter.ai/api/v1/chat/completions" responseTimeout="120000">
+
+
+			<http:headers><![CDATA[#[{
+					"Authorization": "Bearer ",
+            "Content-Type": "application/json"
+				}]]]>
+			</http:headers>
+
+		</http:request>
+		<ee:transform doc:name="response">
+
+    <ee:variables>
+
+        <ee:set-variable variableName="parsedAI">
+<![CDATA[
+%dw 2.0
+output application/java
+---
+read(
+    payload.choices[0].message.content,
+    "application/json"
+)
+]]>
+        </ee:set-variable>
+
+    </ee:variables>
+
+</ee:transform>
+
+<ee:transform doc:name="Final Response">
+
+    <ee:message>
+
+        <ee:set-payload><![CDATA[
+%dw 2.0
+output application/json
+---
+{
+    status: "success",
+
+    repository: vars.repoName,
+
+    errorType: vars.errorType,
+
+    analysis: {
+
+        exactLine:
+            vars.parsedAI.exactLine,
+
+        codeSnippet:
+            vars.parsedAI.codeSnippet,
+
+        rootCause:
+            vars.parsedAI.rootCause,
+
+        suggestedFix:
+            vars.parsedAI.suggestedFix,
+
+        correctedCode:
+            vars.parsedAI.correctedCode
+    }
+}
+]]></ee:set-payload>
+
+    </ee:message>
+
+</ee:transform>
+		
+		
+
+		<!-- =========================================================
+		     EXTRACT GEMINI RESPONSE
+		========================================================== -->
+
+		<!-- =========================================
+     EXTRACT AI RESPONSE
+========================================= -->
+
+	</flow>
+
+</mule>
